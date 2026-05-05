@@ -10,30 +10,33 @@ import { Schedule } from "aws-cdk-lib/aws-events";
 
 const client = createDDbDocClient();
 
-export const handler: APIGatewayProxyHandlerV2 = async (event, context) => {
+export const handler: APIGatewayProxyHandlerV2 = async (event) => {
   try {
-    console.log("Event: ", JSON.stringify(event));
+    // Query schedules by cinemaId
+    const cinemaId = event.queryStringParameters?.cinemaId;
+    if (!cinemaId) {
+      return { statusCode: 400, body: "cinemaId is required" };
+    }
+
+    const result = await client.send(
+      new QueryCommand({
+        TableName: "CinemaTable",
+        KeyConditionExpression: "pk = :pk",
+        ExpressionAttributeValues: {
+          ":pk": `s#${cinemaId}`,
+        },
+      })
+    );
 
     return {
       statusCode: 200,
-      headers: {
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        data: {}
-      }),
+      body: JSON.stringify(result.Items),
     };
-  } catch (error: any) {
-    console.log(JSON.stringify(error));
-    return {
-      statusCode: 500,
-      headers: {
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ error }),
-    };
+  } catch {
+    return { statusCode: 500, body: "error" };
   }
 };
+
 
 function createDDbDocClient() {
   const ddbClient = new DynamoDBClient({ region: process.env.REGION });
