@@ -1,69 +1,72 @@
-import { APIGatewayProxyHandlerV2 } from "aws-lambda";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import {
-  DynamoDBDocumentClient,
-  QueryCommand,
-  QueryCommandInput,
-  PutCommand,
-} from "@aws-sdk/lib-dynamodb";
-import { Schedule, DBSchedule } from "../shared/types";
-import {
-  CookieMap,
-  JwtToken,
-  parseCookies,
-  verifyToken,
-} from "./utils";
+import { DynamoDBDocumentClient, QueryCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 
-const client = createDDbDocClient();
+const client = DynamoDBDocumentClient.from(
+  new DynamoDBClient({ region: process.env.REGION })
+);
 
-export const handler: APIGatewayProxyHandlerV2 = async (
-  event: any,
-  context
-) => {
+export const handler = async (event: any) => {
   try {
-    console.log("Event: ", JSON.stringify(event));
+    // only admin can add 
+    const claims =
+      event?.requestContext?.authorizer?.jwt?.claims ||
+      event?.requestContext?.authorizer?.claims ||
+      {};
 
-    const dbSchedule: DBSchedule = {
-      pk: `s#1001`,
-      sk: `s#5`,
-      screenNo: 's4',
-    };
+    const username =
+      claims["cognito:username"] || claims["username"] || claims["email"];
+
+    if (!username) {
+      return { statusCode: 401, body: JSON.stringify({ message: "Not authenticated" }) };
+    }
+
+    if (username !== "admin") {
+      return { statusCode: 403, body: JSON.stringify({ message: "Forbidden" }) };
+    }
+
+    // read body (no validation needed)
+    const body = event.body ? JSON.parse(event.body) : {};
+    const cinemaId = body.cinemaId;
+    const movieId = body.movieId;
+    const screenNo = body.screenNo;
+
+    const pk = `s#${cinemaId}`;
+    const sk = `s#${movieId}`;
+
+    // same cinema + screenNo 
+    const existing = await client.send(
+      new QueryCommand({
+        TableName: process.env.TABLE_NAME,
+        KeyConditionExpression: "pk = :pk",
+        ExpressionAttributeValues: { ":pk": pk },
+      })
+    );
+
+    const taken = (existing.Items || []).some((i: any) => i.screenNo === screenNo);
+    if (taken) {
+      return {
+        statusCode: 409,
+        body: JSON.stringify({ message: "Schedule already exists for that cinema and screen" }),
+      };
+    }
+
+    //save (also prevents overwriting same pk+sk)
     await client.send(
       new PutCommand({
         TableName: process.env.TABLE_NAME,
-        Item: {
-          ...dbSchedule,
-        },
+        Item: { pk, sk, screenNo },
+        ConditionExpression: "attribute_not_exists(pk) AND attribute_not_exists(sk)",
       })
     );
+
     return {
-      statusCode: 200,
-      body: JSON.stringify({
-        message: "Saved to database",
-      }),
+      statusCode: 201,
+      body: JSON.stringify({ cinemaId, movieId, screenNo }),
     };
-  } catch (error: any) {
-    console.log(JSON.stringify(error));
-    return {
-      statusCode: 500,
-      headers: {
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ error }),
-    };
+  } catch (e: any) {
+    if (e?.name === "ConditionalCheckFailedException") {
+      return { statusCode: 409, body: JSON.stringify({ message: "Schedule already exists" }) };
+    }
+    return { statusCode: 500, body: JSON.stringify({ message: "error" }) };
   }
 };
-
-function createDDbDocClient() {
-  const ddbClient = new DynamoDBClient({ region: process.env.REGION });
-  const marshallOptions = {
-    convertEmptyValues: true,
-    removeUndefinedValues: true,
-    convertClassInstanceToMap: true,
-  };
-  const unmarshallOptions = {
-    wrapNumbers: false,
-  };
-  const translateConfig = { marshallOptions, unmarshallOptions };
-  return DynamoDBDocumentClient.from(ddbClient, translateConfig);
-}
